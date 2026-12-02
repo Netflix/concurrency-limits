@@ -252,7 +252,7 @@ public class VegasLimit extends AbstractLimit {
         }
 
         probeCount++;
-        if (shouldProbe()) {
+        if (!didDrop && shouldProbe()) {
             if (LOG.isDebugEnabled()) {
                 LOG.debug("Probe MinRTT {}", TimeUnit.NANOSECONDS.toMicros(rtt) / 1000.0);
             }
@@ -263,7 +263,8 @@ public class VegasLimit extends AbstractLimit {
         }
 
         long rtt_noload = this.rtt_noload;
-        if (rtt_noload == 0 || rtt < rtt_noload) {
+        // A dropped sample is not a no-load measurement, so it never sets the minimum
+        if (!didDrop && (rtt_noload == 0 || rtt < rtt_noload)) {
             if (LOG.isDebugEnabled()) {
                 LOG.debug("New MinRTT {}", TimeUnit.NANOSECONDS.toMicros(rtt) / 1000.0);
             }
@@ -271,7 +272,9 @@ public class VegasLimit extends AbstractLimit {
             return (int) estimatedLimit;
         }
 
-        rttSampleListener.addLongSample(rtt_noload);
+        if (rtt_noload > 0) {
+            rttSampleListener.addLongSample(rtt_noload);
+        }
 
         return updateEstimatedLimit(rtt, rtt_noload, inflight, didDrop);
     }
