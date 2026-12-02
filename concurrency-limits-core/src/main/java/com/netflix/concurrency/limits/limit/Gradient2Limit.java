@@ -81,6 +81,7 @@ public final class Gradient2Limit extends AbstractLimit {
         private MetricRegistry registry = EmptyMetricRegistry.INSTANCE;
         private int longWindow = 600;
         private double rttTolerance = 1.5;
+        private double backoffRatio = 0.9;
 
         /**
          * Initial limit used by the limiter
@@ -184,6 +185,23 @@ public final class Gradient2Limit extends AbstractLimit {
         }
 
         /**
+         * Ratio applied to the limit when a sample is reported as dropped (for example a timeout or a rejection).
+         * The default value is 0.9.  A value of 1.0 means no backoff.
+         *
+         * The ratio is applied once per dropped sample, without smoothing, so it is a stronger cut than
+         * {@link GradientLimit}'s, whose decreases pass through smoothing.  Used directly, each dropped request
+         * cuts the limit.  Inside a {@link WindowedLimit}, a window holding any drop is forwarded as one dropped
+         * sample, so the limit is cut once per window and that window's RTT is left out of the long RTT.
+         * @param backoffRatio Value of 0.5 to 1.0
+         * @return Chainable builder
+         */
+        public Builder backoffRatio(double backoffRatio) {
+            Preconditions.checkArgument(backoffRatio >= 0.5 && backoffRatio <= 1.0, "backoffRatio must be in the range [0.5, 1.0]");
+            this.backoffRatio = backoffRatio;
+            return this;
+        }
+
+        /**
          * Registry for reporting metrics about the limiter's internal state.
          * @param registry
          * @return Chainable builder
@@ -257,6 +275,8 @@ public final class Gradient2Limit extends AbstractLimit {
 
     private final double tolerance;
 
+    private final double backoffRatio;
+
     private Gradient2Limit(Builder builder) {
         super(builder.initialLimit);
 
@@ -266,6 +286,7 @@ public final class Gradient2Limit extends AbstractLimit {
         this.queueSize = builder.queueSize;
         this.smoothing = builder.smoothing;
         this.tolerance = builder.rttTolerance;
+        this.backoffRatio = builder.backoffRatio;
         this.lastRtt = 0;
         this.longRtt = new ExpAvgMeasurement(builder.longWindow, 10);
 
@@ -281,6 +302,27 @@ public final class Gradient2Limit extends AbstractLimit {
 
         this.lastRtt = rtt;
         final double shortRtt = (double) rtt;
+
+        // A dropped request (a timeout or a rejection) did not measure the service's latency, so its RTT stays out
+        // of the long term RTT, and the drop itself reduces the limit, as in GradientLimit and AIMDLimit.
+        if (didDrop) {
+            shortRttSampleListener.addDoubleSample(shortRtt);
+            final double longRtt = this.longRtt.get().doubleValue();
+            if (longRtt > 0) {
+                // Before the first successful sample there is no long RTT to report
+                longRttSampleListener.addDoubleSample(longRtt);
+            }
+            queueSizeSampleListener.addDoubleSample(queueSize);
+
+            final double newLimit = Math.max(minLimit, Math.min(maxLimit, estimatedLimit * backoffRatio));
+            if ((int) estimatedLimit != (int) newLimit && LOG.isDebugEnabled()) {
+                LOG.debug("New limit={} after a drop, shortRtt={} ms", (int) newLimit,
+                        getLastRtt(TimeUnit.MICROSECONDS) / 1000.0);
+            }
+            this.estimatedLimit = newLimit;
+            return (int) newLimit;
+        }
+
         final double longRtt = this.longRtt.add(rtt).doubleValue();
 
         shortRttSampleListener.addDoubleSample(shortRtt);
