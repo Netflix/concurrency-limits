@@ -142,4 +142,37 @@ public class VegasLimitTest {
         limit.onSample(0, TimeUnit.MILLISECONDS.toNanos(20), 100, false);
         Assert.assertEquals(25, limit.getLimit());
     }
+
+    @Test
+    public void droppedSampleDoesNotBecomeNoLoadRtt() {
+        VegasLimit limit = create();
+        limit.onSample(0, TimeUnit.MILLISECONDS.toNanos(10), 10, false);
+        Assert.assertEquals(10, limit.getLimit());
+        // A fast failure reported as a drop still cuts the limit
+        limit.onSample(0, TimeUnit.MILLISECONDS.toNanos(1), 10, true);
+        Assert.assertEquals(9, limit.getLimit());
+        // and the 10 ms baseline is intact, so a healthy sample is not read as queueing
+        limit.onSample(0, TimeUnit.MILLISECONDS.toNanos(10), 10, false);
+        Assert.assertEquals(15, limit.getLimit());
+    }
+
+    @Test
+    public void droppedSampleDoesNotResetNoLoadRttOnProbe() {
+        VegasLimit limit = VegasLimit.newBuilder()
+                .alpha(3)
+                .beta(6)
+                .smoothing(1.0)
+                .initialLimit(10)
+                .maxConcurrency(20)
+                .probeMultiplier(1)
+                .build();
+        limit.onSample(0, TimeUnit.MILLISECONDS.toNanos(10), 10, false);
+        // Enough samples that a probe is due; the drop must not be taken as the new baseline
+        for (int i = 0; i < 20; i++) {
+            limit.onSample(0, TimeUnit.MILLISECONDS.toNanos(1), 10, true);
+        }
+        int before = limit.getLimit();
+        limit.onSample(0, TimeUnit.MILLISECONDS.toNanos(10), 10, false);
+        Assert.assertTrue("limit should not fall because of a 1 ms drop baseline", limit.getLimit() >= before);
+    }
 }
