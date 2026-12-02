@@ -272,7 +272,7 @@ public final class GradientLimit extends AbstractLimit {
         // Reset or probe for a new noload RTT and a new estimatedLimit.  It's necessary to cut the limit
         // in half to avoid having the limit drift upwards when the RTT is probed during heavy load.
         // To avoid decreasing the limit too much we don't allow it to go lower than the queueSize.
-        if (probeInterval != DISABLED && resetRttCounter-- <= 0) {
+        if (!didDrop && probeInterval != DISABLED && resetRttCounter-- <= 0) {
             resetRttCounter = nextProbeCountdown();
             
             estimatedLimit = Math.max(minLimit, queueSize);
@@ -282,8 +282,13 @@ public final class GradientLimit extends AbstractLimit {
             return (int)estimatedLimit;
         }
         
-        final long rttNoLoad = rttNoLoadMeasurement.add(rtt).longValue();
-        minRttSampleListener.addLongSample(rttNoLoad);
+        // A dropped sample is not a no-load measurement, so it never sets the minimum
+        final long rttNoLoad = didDrop
+                ? rttNoLoadMeasurement.get().longValue()
+                : rttNoLoadMeasurement.add(rtt).longValue();
+        if (rttNoLoad > 0) {
+            minRttSampleListener.addLongSample(rttNoLoad);
+        }
         
         // Rtt could be higher than rtt_noload because of smoothing rtt noload updates
         // so set to 1.0 to indicate no queuing.  Otherwise calculate the slope and don't
