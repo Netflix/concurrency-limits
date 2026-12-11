@@ -36,6 +36,16 @@ public abstract class AbstractPartitionedLimiter<ContextT> extends AbstractLimit
     private static final Logger LOG = LoggerFactory.getLogger(AbstractPartitionedLimiter.class);
     private static final String PARTITION_TAG_NAME = "partition";
 
+    /**
+     * Tolerance for the sum-of-percentages check below, to absorb floating point rounding
+     * noise from summing {@code double} partition percentages in declaration order (e.g.
+     * {@code 0.1 + 0.2 + 0.3 + 0.3 + 0.1} evaluates to {@code 1.0000000000000002}, not exactly
+     * {@code 1.0}, purely due to IEEE 754 rounding) -- not to permit a real over-allocation.
+     * Several orders of magnitude above double-rounding error ({@code ~1e-16} per addition) and
+     * several orders of magnitude below any percentage difference a caller would care about.
+     */
+    private static final double SUM_OF_PERCENTAGES_TOLERANCE = 1e-9;
+
     public abstract static class Builder<BuilderT extends AbstractLimiter.Builder<BuilderT>, ContextT> extends AbstractLimiter.Builder<BuilderT> {
         private List<Function<ContextT, String>> partitionResolvers = new ArrayList<>();
         private final Map<String, Partition> partitions = new LinkedHashMap<>();
@@ -195,7 +205,8 @@ public abstract class AbstractPartitionedLimiter<ContextT> extends AbstractLimit
         super(builder);
 
         Preconditions.checkArgument(!builder.partitions.isEmpty(), "No partitions specified");
-        Preconditions.checkArgument(builder.partitions.values().stream().map(Partition::getPercent).reduce(0.0, Double::sum) <= 1.0,
+        double sumOfPercentages = builder.partitions.values().stream().map(Partition::getPercent).reduce(0.0, Double::sum);
+        Preconditions.checkArgument(sumOfPercentages <= 1.0 + SUM_OF_PERCENTAGES_TOLERANCE,
                 "Sum of percentages must be <= 1.0");
 
         this.partitions = new HashMap<>(builder.partitions);

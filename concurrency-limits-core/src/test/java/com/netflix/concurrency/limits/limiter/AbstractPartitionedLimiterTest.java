@@ -44,6 +44,43 @@ public class AbstractPartitionedLimiterTest {
         }
     }
 
+    /**
+     * 0.1 + 0.2 + 0.3 + 0.3 + 0.1 is a legitimate 100% split, but summed left-to-right as
+     * {@code double}s (the same order {@link Builder#build()} sums them in) it rounds to
+     * {@code 1.0000000000000002}, not exactly {@code 1.0}, due to IEEE 754 floating point
+     * representation. The sum-of-percentages check must tolerate this kind of rounding noise
+     * rather than reject an otherwise-valid, fully-allocated partition configuration.
+     */
+    @Test
+    public void allowsPartitionPercentagesThatSumToOneDespiteFloatingPointRoundingExcess() {
+        double sum = 0.1 + 0.2 + 0.3 + 0.3 + 0.1;
+        Assert.assertTrue("sanity check: this sum should round above 1.0 as a double", sum > 1.0);
+
+        AbstractPartitionedLimiter<String> limiter = (AbstractPartitionedLimiter<String>) TestPartitionedLimiter.newBuilder()
+                .partitionResolver(Function.identity())
+                .partition("p1", 0.1)
+                .partition("p2", 0.2)
+                .partition("p3", 0.3)
+                .partition("p4", 0.3)
+                .partition("p5", 0.1)
+                .limit(FixedLimit.of(10))
+                .build();
+
+        Assert.assertEquals(1, limiter.getPartition("p1").getLimit());
+        Assert.assertEquals(2, limiter.getPartition("p2").getLimit());
+        Assert.assertEquals(3, limiter.getPartition("p3").getLimit());
+    }
+
+    @Test(expected = IllegalArgumentException.class)
+    public void rejectsPartitionPercentagesThatActuallyExceedOne() {
+        TestPartitionedLimiter.newBuilder()
+                .partitionResolver(Function.identity())
+                .partition("batch", 0.7)
+                .partition("live", 0.5)
+                .limit(FixedLimit.of(10))
+                .build();
+    }
+
     @Test
     public void limitAllocatedToBins() {
         AbstractPartitionedLimiter<String> limiter = (AbstractPartitionedLimiter<String>) TestPartitionedLimiter.newBuilder()
