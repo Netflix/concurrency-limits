@@ -247,8 +247,10 @@ public class VegasLimit extends AbstractLimit {
 
     @Override
     protected int _update(long startTime, long rtt, int inflight, boolean didDrop) {
+        // A sample whose RTT is not positive (the clock did not advance, or went backwards) is not a latency
+        // measurement.  Skip it and leave the limit and the no-load RTT as they are.
         if (rtt <= 0) {
-            throw new IllegalArgumentException("rtt must be >0 but got " + rtt);
+            return (int) estimatedLimit;
         }
 
         probeCount++;

@@ -21,6 +21,8 @@ import com.netflix.concurrency.limits.MetricIds;
 import com.netflix.concurrency.limits.MetricRegistry;
 import com.netflix.concurrency.limits.internal.EmptyMetricRegistry;
 import com.netflix.concurrency.limits.limit.VegasLimit;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -29,6 +31,7 @@ import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 public abstract class AbstractLimiter<ContextT> implements Limiter<ContextT> {
+    private static final Logger LOG = LoggerFactory.getLogger(AbstractLimiter.class);
     public static final String ID_TAG = "id";
     public static final String STATUS_TAG = "status";
     private static final Listener NOOP_LISTENER = new Listener() {
@@ -165,7 +168,7 @@ public abstract class AbstractLimiter<ContextT> implements Limiter<ContextT> {
                 inFlight.decrementAndGet();
                 successCounter.increment();
 
-                limitAlgorithm.onSample(startTime, clock.getAsLong() - startTime, currentInflight, false);
+                sample(startTime, currentInflight, false);
             }
 
             @Override
@@ -179,9 +182,21 @@ public abstract class AbstractLimiter<ContextT> implements Limiter<ContextT> {
                 inFlight.decrementAndGet();
                 droppedCounter.increment();
 
-                limitAlgorithm.onSample(startTime, clock.getAsLong() - startTime, currentInflight, true);
+                sample(startTime, currentInflight, true);
             }
         };
+    }
+
+    /**
+     * Feed one finished call to the limit algorithm. The call is over and the limiter releases its slot after
+     * this returns, so an exception from the algorithm is logged here rather than thrown into the release path.
+     */
+    private void sample(long startTime, int inflight, boolean didDrop) {
+        try {
+            limitAlgorithm.onSample(startTime, clock.getAsLong() - startTime, inflight, didDrop);
+        } catch (RuntimeException e) {
+            LOG.warn("Limit algorithm {} failed to take a sample; the sample is skipped", limitAlgorithm, e);
+        }
     }
 
     public int getLimit() {
