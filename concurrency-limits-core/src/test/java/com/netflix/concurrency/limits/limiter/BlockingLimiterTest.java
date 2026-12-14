@@ -6,7 +6,6 @@ import org.junit.Assert;
 import org.junit.Test;
 
 import java.time.Duration;
-import java.time.Instant;
 import java.util.LinkedList;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
@@ -67,13 +66,13 @@ public class BlockingLimiterTest {
         // Acquire first, will succeeed an not block
         limiter.acquire(null);
 
-        // Second acquire should time out after at least 50 millis
-        Instant before = Instant.now();
-        Assert.assertFalse(limiter.acquire(null).isPresent());
-        Instant after = Instant.now();
-
-        Duration delay = Duration.between(before, after);
-        assertTrue("Delay was " + delay.toMillis() + " millis", delay.compareTo(timeout) >= 0);
+        // Every later acquire should time out after at least 50 millis
+        for (int i = 0; i < 10; i++) {
+            long before = System.nanoTime();
+            Assert.assertFalse(limiter.acquire(null).isPresent());
+            long delay = System.nanoTime() - before;
+            assertTrue("Delay was " + delay + " nanos", delay >= timeout.toNanos());
+        }
     }
 
     @Test(expected=TimeoutException.class)
