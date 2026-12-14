@@ -71,6 +71,8 @@ import java.util.function.IntUnaryOperator;
 public final class Gradient2Limit extends AbstractLimit {
     private static final Logger LOG = LoggerFactory.getLogger(Gradient2Limit.class);
 
+    private static final int FAST_SAMPLES_BEFORE_DECAY = 10;
+
     public static class Builder {
         private int initialLimit = 20;
         private int minLimit = 20;
@@ -239,6 +241,11 @@ public final class Gradient2Limit extends AbstractLimit {
     private final Measurement longRtt;
 
     /**
+     * Number of samples in a row, up to {@link #FAST_SAMPLES_BEFORE_DECAY}, that were less than half the long RTT
+     */
+    private int fastSamplesInARow;
+
+    /**
      * Maximum allowed limit providing an upper bound failsafe
      */
     private final int maxLimit;
@@ -290,8 +297,14 @@ public final class Gradient2Limit extends AbstractLimit {
         // If the long RTT is substantially larger than the short RTT then reduce the long RTT measurement.
         // This can happen when latency returns to normal after a prolonged prior of excessive load.  Reducing the
         // long RTT without waiting for the exponential smoothing helps bring the system back to steady state.
+        // Only a run of such samples counts: a single fast outlier would pull the long RTT below the average RTT.
         if (longRtt / shortRtt > 2) {
-            this.longRtt.update(current -> current.doubleValue() * 0.95);
+            fastSamplesInARow = Math.min(fastSamplesInARow + 1, FAST_SAMPLES_BEFORE_DECAY);
+            if (fastSamplesInARow == FAST_SAMPLES_BEFORE_DECAY) {
+                this.longRtt.update(current -> current.doubleValue() * 0.95);
+            }
+        } else {
+            fastSamplesInARow = 0;
         }
 
         // Don't grow the limit if we are app limited
