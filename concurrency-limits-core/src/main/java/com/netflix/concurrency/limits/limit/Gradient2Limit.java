@@ -276,6 +276,13 @@ public final class Gradient2Limit extends AbstractLimit {
 
     @Override
     public int _update(final long startTime, final long rtt, final int inflight, final boolean didDrop) {
+        // A sample whose RTT is not positive (the clock did not advance, or went backwards) is not a latency
+        // measurement.  A zero RTT while the long RTT is still zero makes the gradient 0 / 0 = NaN, and from then
+        // on the limit is 0 for good.  Skip the sample and leave the limit and the long RTT as they are.
+        if (rtt <= 0) {
+            return (int) this.estimatedLimit;
+        }
+
         double estimatedLimit = this.estimatedLimit;
         final double queueSize = this.queueSize.applyAsInt((int) estimatedLimit);
 

@@ -263,6 +263,13 @@ public final class GradientLimit extends AbstractLimit {
 
     @Override
     public int _update(final long startTime, final long rtt, final int inflight, final boolean didDrop) {
+        // A sample whose RTT is not positive (the clock did not advance, or went backwards) is not a latency
+        // measurement.  A zero RTT also becomes the no-load RTT, the gradient is then 0 / 0 = NaN, and from then
+        // on the limit is 0 for good.  Skip the sample and leave the limit and the no-load RTT as they are.
+        if (rtt <= 0) {
+            return (int) estimatedLimit;
+        }
+
         lastRtt = rtt;
         minWindowRttSampleListener.addLongSample(rtt);
 
