@@ -3,6 +3,9 @@ package com.netflix.concurrency.limits.grpc.server;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.common.util.concurrent.Uninterruptibles;
 import com.netflix.concurrency.limits.Limiter;
+import com.netflix.concurrency.limits.MetricIds;
+import com.netflix.concurrency.limits.limit.FixedLimit;
+import com.netflix.concurrency.limits.limiter.DryRunLimiter;
 import com.netflix.concurrency.limits.grpc.util.OptionalResultCaptor;
 import com.netflix.concurrency.limits.limiter.SimpleLimiter;
 import com.netflix.concurrency.limits.spectator.SpectatorMetricRegistry;
@@ -95,6 +98,36 @@ public class ConcurrencyLimitServerInterceptorTest {
         } catch (IOException e) {
             throw new RuntimeException(e);
         }
+    }
+
+    @Test
+    public void dryRunAllowsRpcAboveLimit() {
+        DryRunLimiter<GrpcServerRequestContext> dryRun = DryRunLimiter.<GrpcServerRequestContext>newBuilder()
+                .named(testName.getMethodName())
+                .metricRegistry(spectatorMetricRegistry)
+                .limit(FixedLimit.of(1))
+                .build();
+
+        // Hold an observation token while the interceptor handles another RPC.
+        Limiter.Listener held = dryRun.acquire(null).get();
+        try {
+            startServer((req, observer) -> {
+                Assert.assertEquals(2, dryRun.getInflight());
+                observer.onNext("response");
+                observer.onCompleted();
+            }, dryRun);
+
+            Assert.assertEquals("response",
+                    ClientCalls.blockingUnaryCall(channel, METHOD_DESCRIPTOR,
+                            CallOptions.DEFAULT.withDeadlineAfter(5, TimeUnit.SECONDS), "foo"));
+            verifyCounts(0, 0, 1, 0, 0, registry, testName.getMethodName());
+            Assert.assertEquals(1, registry.counter(TEST_METRIC_NAME + "." + MetricIds.WOULD_REJECT_NAME,
+                    "id", testName.getMethodName()).count());
+            Assert.assertEquals(1, dryRun.getInflight());
+        } finally {
+            held.onIgnore();
+        }
+        Assert.assertEquals(0, dryRun.getInflight());
     }
 
     @Test

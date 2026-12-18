@@ -69,6 +69,38 @@ builder.addService(ServerInterceptors.intercept(service,
     ));
 ```
 
+### Observation-only (dry-run) server limiter
+
+Use a dedicated, opt-in `DryRunLimiter` in place of the enforcing limiter
+to evaluate an unpartitioned concurrency limit without rejecting RPCs.
+
+```java
+ConcurrencyLimitServerInterceptor.newBuilder(
+    DryRunLimiter.<GrpcServerRequestContext>newBuilder()
+        .named("shadow")
+        .limit(VegasLimit.newDefault())
+        .build())
+    .build();
+```
+
+The usual `SimpleLimiter` and partitioned limiters are unchanged. Dry run
+does **not** protect a service from overload. It observes eligible requests
+(including over-limit requests) until completion and feeds actual RTT and
+drop samples to the configured algorithm. Use `FixedLimit.of(n)` if a
+constant comparison threshold is desired instead.
+
+The `call.would_reject` counter (tagged by limiter `id`) increments once
+when observed concurrency at admission exceeds the current limit. It is
+separate from the existing `call` outcome counters and should not be
+summed with them. The usual `limit` gauge, `inflight` distribution and
+actual completion counters remain available; debug logging also records
+over-limit admissions. Configure a metric registry to export metrics.
+Bypassed requests remain unobserved, as in the enforcing limiter.
+
+These observations reflect unrestricted live traffic rather than a replay
+of the traffic an enforcing limiter would have admitted. Partitioning and
+blocking/rejection-delay behavior are outside this observation-only mode.
+
 ### Client limiter
 
 There are two main use cases for client side limiters. A client side limiter can protect the client service from its dependent services by failing fast and serving a degraded experience to its client instead of having its latency go up and its resources eventually exhausted. For batch applications that call other services a client side limiter acts as a backpressure mechanism ensuring that the batch application does not put unnecessary load on dependent services.  
