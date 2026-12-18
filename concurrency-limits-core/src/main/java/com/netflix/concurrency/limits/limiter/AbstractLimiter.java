@@ -24,6 +24,7 @@ import com.netflix.concurrency.limits.limit.VegasLimit;
 
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.IntConsumer;
 import java.util.function.LongSupplier;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -157,8 +158,21 @@ public abstract class AbstractLimiter<ContextT> implements Limiter<ContextT> {
     }
 
     protected Listener createListener() {
+        return createListener(null);
+    }
+
+    // Observe the same atomic inflight increment that is captured in the RTT sample.
+    Listener createListener(IntConsumer onAcquire) {
         final long startTime = clock.getAsLong();
         final int currentInflight = inFlight.incrementAndGet();
+        if (onAcquire != null) {
+            try {
+                onAcquire.accept(currentInflight);
+            } catch (RuntimeException | Error e) {
+                inFlight.decrementAndGet();
+                throw e;
+            }
+        }
         return new Listener() {
             @Override
             public void onSuccess() {
