@@ -181,6 +181,17 @@ public class ConcurrencyLimitServerInterceptor implements ServerInterceptor {
                     return new ForwardingServerCallListener.SimpleForwardingServerCallListener<ReqT>(delegate) {
 
                         @Override
+                        public void onReady() {
+                            try {
+                                super.onReady();
+                            } catch (Throwable t) {
+                                LOG.error("Uncaught exception. Force releasing limit. ", t);
+                                safeComplete(listener::onIgnore);
+                                throw t;
+                            }
+                        }
+
+                        @Override
                         public void onMessage(ReqT message) {
                             try {
                                 super.onMessage(message);
