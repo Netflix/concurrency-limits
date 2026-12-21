@@ -65,11 +65,21 @@ public class ConcurrencyLimitClientInterceptor implements ClientInterceptor {
                     }
                 })
                 // Perform the operation and release the limiter once done.
-                .map(listener -> (ClientCall<ReqT, RespT>) new ForwardingClientCall.SimpleForwardingClientCall<ReqT, RespT>(next.newCall(method, callOptions)) {
-                            final AtomicBoolean done = new AtomicBoolean(false);
+                .<ClientCall<ReqT, RespT>>map(listener -> {
+                    final ClientCall<ReqT, RespT> delegate;
+                    try {
+                        delegate = next.newCall(method, callOptions);
+                    } catch (RuntimeException | Error e) {
+                        listener.onIgnore();
+                        throw e;
+                    }
 
-                            @Override
-                            public void start(final Listener<RespT> responseListener, final Metadata headers) {
+                    return new ForwardingClientCall.SimpleForwardingClientCall<ReqT, RespT>(delegate) {
+                        final AtomicBoolean done = new AtomicBoolean(false);
+
+                        @Override
+                        public void start(final Listener<RespT> responseListener, final Metadata headers) {
+                            try {
                                 super.start(new ForwardingClientCallListener.SimpleForwardingClientCallListener<RespT>(responseListener) {
                                     @Override
                                     public void onClose(final Status status, final Metadata trailers) {
@@ -88,20 +98,27 @@ public class ConcurrencyLimitClientInterceptor implements ClientInterceptor {
                                         }
                                     }
                                 }, headers);
+                            } catch (RuntimeException | Error e) {
+                                // start may already have delivered onClose synchronously.
+                                if (done.compareAndSet(false, true)) {
+                                    listener.onIgnore();
+                                }
+                                throw e;
                             }
+                        }
 
-                            @Override
-                            public void cancel(final @Nullable String message, final @Nullable Throwable cause) {
-                                try {
-                                    super.cancel(message, cause);
-                                } finally {
-                                    if (done.compareAndSet(false, true)) {
-                                        listener.onIgnore();
-                                    }
+                        @Override
+                        public void cancel(final @Nullable String message, final @Nullable Throwable cause) {
+                            try {
+                                super.cancel(message, cause);
+                            } finally {
+                                if (done.compareAndSet(false, true)) {
+                                    listener.onIgnore();
                                 }
                             }
                         }
-                )
+                    };
+                })
                 .orElseGet(() -> new ClientCall<ReqT, RespT>() {
 
                         private Listener<RespT> responseListener;

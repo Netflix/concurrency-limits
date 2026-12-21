@@ -8,6 +8,9 @@ import com.netflix.concurrency.limits.spectator.SpectatorMetricRegistry;
 import com.netflix.spectator.api.DefaultRegistry;
 import io.grpc.CallOptions;
 import io.grpc.Channel;
+import io.grpc.ClientCall;
+import io.grpc.Metadata;
+import io.grpc.Status;
 import io.grpc.netty.NettyChannelBuilder;
 import io.grpc.netty.NettyServerBuilder;
 import io.grpc.Server;
@@ -22,6 +25,7 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
+import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Ignore;
 import org.junit.Rule;
@@ -89,6 +93,61 @@ public class ConcurrencyLimitClientInterceptorTest {
         } catch (IOException e) {
             throw new RuntimeException(e);
         }
+    }
+
+    @Test
+    public void releasePermitWhenNewCallThrows() {
+        Channel next = Mockito.mock(Channel.class);
+        RuntimeException failure = new IllegalStateException("channel closed");
+        Mockito.when(next.newCall(METHOD_DESCRIPTOR, CallOptions.DEFAULT)).thenThrow(failure);
+
+        ConcurrencyLimitClientInterceptor interceptor = new ConcurrencyLimitClientInterceptor(limiter);
+        try {
+            interceptor.interceptCall(METHOD_DESCRIPTOR, CallOptions.DEFAULT, next);
+            Assert.fail("expected newCall to fail");
+        } catch (IllegalStateException e) {
+            Assert.assertSame(failure, e);
+        }
+        Mockito.verify(listener.getResult().get()).onIgnore();
+    }
+
+    @Test
+    public void releasePermitOnceWhenStartThrowsAndCallIsCancelled() {
+        verifyStartFailure(false);
+    }
+
+    @Test
+    public void preserveSynchronousCloseWhenStartThrows() {
+        verifyStartFailure(true);
+    }
+
+    @SuppressWarnings("unchecked")
+    private void verifyStartFailure(boolean closeFirst) {
+        Channel next = Mockito.mock(Channel.class);
+        ClientCall<String, String> delegate = Mockito.mock(ClientCall.class);
+        Mockito.when(next.newCall(METHOD_DESCRIPTOR, CallOptions.DEFAULT)).thenReturn(delegate);
+        RuntimeException failure = new IllegalStateException("start failed");
+        Mockito.doAnswer(invocation -> {
+            if (closeFirst) {
+                ClientCall.Listener<String> response = invocation.getArgument(0);
+                response.onClose(Status.OK, new Metadata());
+            }
+            throw failure;
+        }).when(delegate).start(Mockito.any(), Mockito.any());
+
+        ClientCall<String, String> call = new ConcurrencyLimitClientInterceptor(limiter)
+                .interceptCall(METHOD_DESCRIPTOR, CallOptions.DEFAULT, next);
+        try {
+            call.start(new ClientCall.Listener<String>() {}, new Metadata());
+            Assert.fail("expected start to fail");
+        } catch (IllegalStateException e) {
+            Assert.assertSame(failure, e);
+        }
+        Limiter.Listener permit = listener.getResult().get();
+        Mockito.verify(permit, Mockito.times(closeFirst ? 0 : 1)).onIgnore();
+        call.cancel("cleanup", failure);
+        Mockito.verify(permit, Mockito.times(closeFirst ? 0 : 1)).onIgnore();
+        Mockito.verify(permit, Mockito.times(closeFirst ? 1 : 0)).onSuccess();
     }
 
     @Test
