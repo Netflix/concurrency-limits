@@ -211,6 +211,34 @@ public class LifoBlockingLimiterTest {
     }
 
     @Test
+    public void failedTimeoutMapperDoesNotConsumeTheNextPermit() {
+        IllegalStateException failure = new IllegalStateException("missing deadline");
+        LifoBlockingLimiter<Void> limiter = LifoBlockingLimiter.newBuilder(simpleLimiter)
+                .backlogTimeout(context -> { throw failure; }, TimeUnit.MILLISECONDS)
+                .build();
+        List<Optional<Limiter.Listener>> held = acquireN(limiter, 4);
+
+        Assert.assertSame(failure, Assert.assertThrows(IllegalStateException.class, () -> limiter.acquire(null)));
+        held.forEach(listener -> listener.get().onIgnore());
+        Assert.assertEquals(0, simpleLimiter.getInflight());
+    }
+
+    @Test
+    public void failedTimeoutMapperReturnsPermitGrantedDuringMapping() {
+        SimpleLimiter<Runnable> delegate = SimpleLimiter.newBuilder().limit(SettableLimit.startingAt(1)).build();
+        LifoBlockingLimiter<Runnable> limiter = LifoBlockingLimiter.newBuilder(delegate)
+                .backlogTimeout(release -> {
+                    release.run();
+                    throw new IllegalStateException("missing deadline");
+                }, TimeUnit.MILLISECONDS)
+                .build();
+        Limiter.Listener held = limiter.acquire(null).get();
+
+        Assert.assertThrows(IllegalStateException.class, () -> limiter.acquire(held::onIgnore));
+        Assert.assertEquals(0, delegate.getInflight());
+    }
+
+    @Test
     public void fixedTimeoutExposedWhenConfigured() {
         LifoBlockingLimiter<Void> limiter = LifoBlockingLimiter
                 .newBuilder(simpleLimiter)
