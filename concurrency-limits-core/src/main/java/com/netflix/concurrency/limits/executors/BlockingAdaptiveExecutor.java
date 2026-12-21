@@ -122,24 +122,37 @@ public final class BlockingAdaptiveExecutor implements Executor {
     @Override
     public void execute(Runnable command) {
         Listener listener = limiter.acquire(null).orElseThrow(() -> new RejectedExecutionException());
-        try {
-            executor.execute(() -> {
+        // A direct executor may propagate a failure from run() through execute().
+        // Once the task starts, it owns the listener even if submission throws.
+        class LimitedTask implements Runnable {
+            volatile boolean started;
+
+            @Override
+            public void run() {
+                started = true;
                 try {
                     command.run();
-                    listener.onSuccess();
-                } catch (UncheckedTimeoutException e) {
+                } catch (UncheckedTimeoutException | RejectedExecutionException e) {
                     listener.onDropped();
-                } catch (RejectedExecutionException e) {
-                    // TODO: Remove support for RejectedExecutionException here.
-                    listener.onDropped();
+                    return;
                 } catch (Exception e) {
-                    // We have no idea what caused the exception.  It could be an NPE thrown immediately on the client
-                    // or some remote call failure.  The only sane thing to do here is just ignore this request
                     listener.onIgnore();
+                    return;
+                } catch (Error e) {
+                    listener.onIgnore();
+                    throw e;
                 }
-            });
-        } catch (Exception e) {
-            listener.onIgnore();
+                listener.onSuccess();
+            }
+        }
+
+        LimitedTask task = new LimitedTask();
+        try {
+            executor.execute(task);
+        } catch (RuntimeException | Error e) {
+            if (!task.started) {
+                listener.onIgnore();
+            }
             throw e;
         }
     }
