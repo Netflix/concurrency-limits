@@ -217,6 +217,17 @@ public final class LifoBlockingLimiter<ContextT> implements Limiter<ContextT> {
             Thread.currentThread().interrupt();
             // if we acquired a token just as we were interrupted, then return it
             return event.listener;
+        } catch (RuntimeException | Error e) {
+            // The timeout mapper can fail after this waiter has been added to the backlog.
+            synchronized (lock) {
+                backlog.removeFirstOccurrence(event);
+            }
+            // A concurrent release may already have granted a token that no caller can use.
+            event.listener.ifPresent(granted -> {
+                granted.onIgnore();
+                unblock();
+            });
+            throw e;
         } finally {
             backlogCounter.decrementAndGet();
         }
