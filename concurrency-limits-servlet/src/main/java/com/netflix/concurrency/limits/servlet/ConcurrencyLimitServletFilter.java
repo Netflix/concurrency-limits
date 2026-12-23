@@ -61,9 +61,9 @@ public class ConcurrencyLimitServletFilter implements Filter {
             try {
                 chain.doFilter(request, response);
                 listener.get().onSuccess();
-            } catch (Exception e) {
+            } catch (Throwable t) {
                 listener.get().onIgnore();
-                throw e;
+                throw t;
             }
         } else {
             outputThrottleError((HttpServletResponse)response);

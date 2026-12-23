@@ -1,5 +1,6 @@
 package com.netflix.concurrency.limits;
 
+import com.netflix.concurrency.limits.limit.FixedLimit;
 import com.netflix.concurrency.limits.servlet.jakarta.ConcurrencyLimitServletFilter;
 import com.netflix.concurrency.limits.servlet.jakarta.ServletLimiterBuilder;
 import com.netflix.concurrency.limits.spectator.SpectatorMetricRegistry;
@@ -21,6 +22,8 @@ import java.util.Optional;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
+import static org.junit.Assert.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doReturn;
 
@@ -146,6 +149,32 @@ public class ConcurrencyLimitServletFilterTest {
         assertEquals("Request should be passed to the downstream chain", request, filterChain.getRequest());
         assertEquals("Response should be passed to the downstream chain", response, filterChain.getResponse());
         verifyCounts(0, 0, 1, 0, 0);
+    }
+
+    @Test
+    public void testDoFilterReleasesPermitOnError() throws ServletException, IOException {
+        limiter = new ServletLimiterBuilder()
+                .limit(FixedLimit.of(1))
+                .named(testName.getMethodName())
+                .metricRegistry(spectatorMetricRegistry)
+                .build();
+        ConcurrencyLimitServletFilter filter = new ConcurrencyLimitServletFilter(limiter);
+        StackOverflowError expected = new StackOverflowError();
+
+        try {
+            filter.doFilter(new MockHttpServletRequest(), new MockHttpServletResponse(), (request, response) -> {
+                throw expected;
+            });
+            fail("The error should reach the container");
+        } catch (StackOverflowError actual) {
+            assertSame(expected, actual);
+        }
+
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        filter.doFilter(new MockHttpServletRequest(), response, new MockFilterChain());
+
+        assertEquals("The next request should not be throttled", 200, response.getStatus());
+        verifyCounts(0, 1, 1, 0, 0);
     }
 
     public void verifyCounts(int dropped, int ignored, int success, int rejected, int bypassed) {
